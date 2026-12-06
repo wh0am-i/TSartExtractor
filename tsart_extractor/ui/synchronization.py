@@ -183,6 +183,7 @@ class SynchronizationMixin:
                                 data_emissao=info["data_emissao"],
                                 situacao="Emitida",
                                 valor_liquido=info["valor_liquido"],
+                                valor_bruto=info["valor_bruto"],
                                 xml_local_path=str(guardar_xml(info["chave"], xml_bytes)),
                             )
                             storage.upsert_nota(nota)

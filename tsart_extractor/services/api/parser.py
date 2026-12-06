@@ -1,6 +1,7 @@
 """Extração tolerante dos dados de NFS-e e eventos XML."""
 
 import re
+import math
 from pathlib import Path
 from typing import List, Optional
 from xml.etree import ElementTree as ET
@@ -122,6 +123,30 @@ def _find_prestador_e_tomador(root: ET.Element):
     return emit_el, prest_el, toma_el
 
 
+def _valor_bruto_nfse(root: ET.Element) -> Optional[float]:
+    """Valor do serviço declarado na DPS, sem deduzir retenções ou descontos."""
+    parent_map = _parent_map(root)
+    info = next(
+        (el for el in root.iter()
+         if _local(el.tag) == "infnfse" and not _is_blocked(el, parent_map)),
+        None,
+    )
+    if info is None:
+        return None
+
+    atual = info
+    for tag in ("dps", "infdps", "valores", "vservprest", "vserv"):
+        atual = next((el for el in atual if _local(el.tag) == tag), None)
+        if atual is None:
+            return None
+
+    try:
+        valor = float((atual.text or "").strip())
+    except ValueError:
+        return None
+    return valor if math.isfinite(valor) and valor >= 0 else None
+
+
 def identificar_nfse(xml_bytes: bytes) -> tuple[str, str]:
     """Lê o número da NFS-e e o nome do emitente para identificar o arquivo."""
     try:
@@ -237,6 +262,7 @@ def parse_nfse_xml(xml_bytes: bytes) -> Optional[dict]:
         "tomador_nome": tomador_nome or "",
         "data_emissao": data_iso or "",
         "valor_liquido": valor,
+        "valor_bruto": _valor_bruto_nfse(root),
     }
 
 

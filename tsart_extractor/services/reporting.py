@@ -2,10 +2,12 @@
 Gera o PDF "Relatório Consolidado de Notas Fiscais (Extração XML)" no mesmo
 formato do exemplo fornecido: cabeçalho com empresa/CNPJ, tabela com
 ID Documento / CPF-CNPJ Tomador / Nome Tomador / Data / Situação / Valor,
-e rodapé com Total Líquido (apenas emitidas) e Total de registros.
+e rodapé com Total Bruto (apenas emitidas) e Total de registros.
 """
 
 from datetime import datetime
+from decimal import Decimal
+import math
 from pathlib import Path
 from typing import List
 
@@ -17,10 +19,37 @@ from reportlab.platypus import (
 )
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
-from tsart_extractor.persistence.repository import Nota
+from tsart_extractor.persistence.repository import Nota, set_valor_bruto
+from tsart_extractor.services.api.parser import parse_nfse_xml
+from tsart_extractor.services.arquivos_nfse import obter_xml
 
 
-def _fmt_moeda(v: float) -> str:
+def _obter_valor_bruto(nota: Nota) -> Decimal:
+    """Preenche sob demanda notas antigas a partir do XML já baixado."""
+    valor = nota.valor_bruto
+    if valor is None:
+        try:
+            caminho = obter_xml(nota.chave, nota.xml_local_path, client=None)
+            info = parse_nfse_xml(caminho.read_bytes())
+            if info is None or info["chave"] != nota.chave:
+                raise ValueError("XML não corresponde à nota")
+            valor = info["valor_bruto"]
+            if valor is None:
+                raise ValueError("tag vServ ausente ou inválida")
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ValueError(
+                f"Valor bruto indisponível para a NFS-e {nota.chave}: {exc}. "
+                "Confira ou sincronize o XML e tente novamente."
+            ) from exc
+        set_valor_bruto(nota.chave, valor)
+        nota.valor_bruto = valor
+
+    if not math.isfinite(valor) or valor < 0:
+        raise ValueError(f"Valor bruto inválido para a NFS-e {nota.chave}.")
+    return Decimal(str(valor))
+
+
+def _fmt_moeda(v: float | Decimal) -> str:
     s = f"{v:,.2f}"
     s = s.replace(",", "X").replace(".", ",").replace("X", ".")
     return s
@@ -77,18 +106,19 @@ def gerar_relatorio(
         )
     elements.append(Spacer(1, 0.4 * cm))
 
-    header = ["ID Documento", "CPF/CNPJ Tomador", "Nome Tomador", "Data", "Situação", "Valor"]
+    header = ["ID Documento", "CPF/CNPJ Tomador", "Nome Tomador", "Data", "Situação", "Valor Bruto"]
     data = [header]
 
-    total_liquido = 0.0
+    total_bruto = Decimal("0.00")
 
     for n in notas:
         nome = n.tomador_nome or "Extraído do PDF"
         situacao = n.situacao or "Emitida"
         
-        # Apenas notas não canceladas entram na soma do total líquido
+        valor_bruto = _obter_valor_bruto(n)
+        # Apenas notas não canceladas entram na soma do total bruto
         if situacao.lower() == "emitida":
-            total_liquido += n.valor_liquido
+            total_bruto += valor_bruto
             
         data.append([
             Paragraph(n.chave, cell_style),
@@ -96,7 +126,7 @@ def gerar_relatorio(
             Paragraph(nome, cell_style),
             Paragraph(_fmt_data(n.data_emissao), cell_style),
             Paragraph(situacao, cell_style),
-            Paragraph(_fmt_moeda(n.valor_liquido), cell_style),
+            Paragraph(_fmt_moeda(valor_bruto), cell_style),
         ])
 
     col_widths = [6.0 * cm, 3.2 * cm, 6.5 * cm, 2.2 * cm, 2.2 * cm, 2.5 * cm]
@@ -119,7 +149,7 @@ def gerar_relatorio(
     elements.append(table)
     elements.append(Spacer(1, 0.5 * cm))
 
-    elements.append(Paragraph(f"Total Líquido ({tipo_notas}): R$ {_fmt_moeda(total_liquido)}", subtitle_style))
+    elements.append(Paragraph(f"Total Bruto ({tipo_notas}): R$ {_fmt_moeda(total_bruto)}", subtitle_style))
     elements.append(Paragraph(f"Total de registros: {len(notas)}", subtitle_style))
 
     doc.build(elements)

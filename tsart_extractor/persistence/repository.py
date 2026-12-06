@@ -26,6 +26,7 @@ class Nota:
     valor_liquido: float = 0.0
     xml_local_path: Optional[str] = None
     pdf_local_path: Optional[str] = None
+    valor_bruto: Optional[float] = None
 
 
 def _connect():
@@ -68,10 +69,14 @@ def init_db():
             situacao TEXT,
             valor_liquido REAL,
             xml_local_path TEXT,
-            pdf_local_path TEXT
+            pdf_local_path TEXT,
+            valor_bruto REAL
         )
         """
     )
+    colunas = {row["name"] for row in conn.execute("PRAGMA table_info(notas)")}
+    if "valor_bruto" not in colunas:
+        conn.execute("ALTER TABLE notas ADD COLUMN valor_bruto REAL")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS sync_state (chave TEXT PRIMARY KEY, valor TEXT)"
     )
@@ -116,7 +121,11 @@ def upsert_nota(nota: Nota):
     fields = asdict(nota)
     cols = ", ".join(fields.keys())
     placeholders = ", ".join(f":{k}" for k in fields.keys())
-    updates = ", ".join(f"{k}=excluded.{k}" for k in fields.keys() if k != "chave")
+    updates = ", ".join(
+        "valor_bruto=COALESCE(excluded.valor_bruto, notas.valor_bruto)"
+        if k == "valor_bruto" else f"{k}=excluded.{k}"
+        for k in fields if k != "chave"
+    )
     conn.execute(
         f"INSERT INTO notas ({cols}) VALUES ({placeholders}) "
         f"ON CONFLICT(chave) DO UPDATE SET {updates}",
@@ -124,6 +133,16 @@ def upsert_nota(nota: Nota):
     )
     conn.commit()
     conn.close()
+
+
+def set_valor_bruto(chave: str, valor: float):
+    """Atualiza apenas o valor bruto, preservando a situação e os arquivos."""
+    conn = _connect()
+    try:
+        with conn:
+            conn.execute("UPDATE notas SET valor_bruto=? WHERE chave=?", (valor, chave))
+    finally:
+        conn.close()
 
 
 def marcar_cancelada(chave: str):
