@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 import requests
 
 from tsart_extractor.core import settings
-from tsart_extractor.services.api.client import NFSeClient, _WindowsStoreCertSession
+from tsart_extractor.services.api.client import NFSeClient, _PfxSession, _WindowsStoreCertSession
 
 
 class ApiConnectionTest(unittest.TestCase):
@@ -16,6 +16,7 @@ class ApiConnectionTest(unittest.TestCase):
         response.json.return_value = payload
 
         client = object.__new__(NFSeClient)
+        client._last_request_at = None
         client.session = Mock()
         client.session.get.return_value = response
         client.client_cnpj = ""
@@ -62,9 +63,7 @@ class ApiConnectionTest(unittest.TestCase):
         self.assertIn('"DataHoraProcessamento": "2026-11-03T11:06:50-03:00"', message)
 
     def test_connection_timeout_is_bounded_and_not_retried(self):
-        client = object.__new__(NFSeClient)
-        client.session = Mock()
-        client.client_cnpj = ""
+        client = self.make_client(200, {})
         client.session.get.side_effect = requests.exceptions.Timeout("tempo esgotado")
 
         ok, message = client.test_connection()
@@ -99,6 +98,45 @@ class ApiConnectionTest(unittest.TestCase):
             client.session.get.call_args.kwargs["params"],
             {"lote": True, "cnpjConsulta": "54210849000119"},
         )
+
+    def test_pfx_session_discards_idle_and_reset_connections(self):
+        with _PfxSession() as session, patch.object(session, "close", wraps=session.close) as close:
+            response = Mock(status_code=204)
+            reset = requests.exceptions.ConnectionError("connection reset")
+            with patch.object(requests.Session, "get", side_effect=[response, reset]) as get, patch(
+                "tsart_extractor.services.api.client.time.monotonic",
+                side_effect=[0, settings.HTTP_TIMEOUT, settings.HTTP_TIMEOUT],
+            ):
+                url = settings.DFE_ENDPOINT.format(nsu=0)
+                self.assertIs(session.get(url), response)
+                close.assert_not_called()
+                with self.assertRaises(requests.exceptions.ConnectionError):
+                    session.get(url)
+
+            self.assertEqual(get.call_count, 2)
+            self.assertEqual(close.call_count, 2)
+
+    @patch("tsart_extractor.services.api.client.subprocess.run")
+    def test_windows_store_reset_is_retried_during_validation(self, run_process):
+        reset = {
+            "ok": False,
+            "error_type": "System.Net.Sockets.SocketException",
+            "error": "Conexão encerrada pelo host remoto",
+        }
+        run_process.side_effect = [
+            Mock(stdout=json.dumps(reset), stderr=""),
+            Mock(stdout=json.dumps({"ok": True, "status_code": 204}), stderr=""),
+        ]
+        client = self.make_client(204, {})
+        client.session = _WindowsStoreCertSession("A" * 40)
+
+        with patch.object(settings, "REQUEST_DELAY_SECONDS", 0), patch(
+            "tsart_extractor.services.api.client.time.sleep"
+        ) as sleep:
+            self.assertTrue(client.test_connection()[0])
+
+        self.assertEqual(run_process.call_count, 2)
+        sleep.assert_called_once_with(settings.RETRY_BACKOFF)
 
     @patch("tsart_extractor.services.api.client.subprocess.run")
     def test_windows_store_cancellation_is_reported_as_timeout(self, run_process):

@@ -13,6 +13,10 @@ class EventMixin:
                 item = self.gui_queue.get_nowait()
                 kind = item[0]
 
+                if kind == "github_version":
+                    self._show_update_status(item[1])
+                    continue
+
                 # ── Certificados carregados ─────────────────────────────
                 if kind == "certs_carregados":
                     _, entries, prev_sel = item

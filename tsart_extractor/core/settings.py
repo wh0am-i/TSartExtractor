@@ -80,13 +80,12 @@ DFE_BATCH_SIZE = 50
 # --------------------------------------------------------------------------
 # Controle de carga de requisições
 # --------------------------------------------------------------------------
-# Pausa entre lotes DFe consecutivos (segundos).
-# 0.3 s × 6 lotes (300 NFSe) = ~1.8 s de overhead — aceitável.
+# Intervalo mínimo entre requisições consecutivas ao ADN, em segundos.
 REQUEST_DELAY_SECONDS = 0.3
 
 # Tentativas automáticas em caso de erro HTTP 429 (Too Many Requests) ou 503
 MAX_RETRIES = 3
 
 # Multiplicador de backoff exponencial entre tentativas (segundos)
-# Tentativa 1 → 2 s  |  Tentativa 2 → 4 s  |  Tentativa 3 → 8 s
+# Espera de 2 s antes da 2ª tentativa e de 4 s antes da 3ª.
 RETRY_BACKOFF = 2.0

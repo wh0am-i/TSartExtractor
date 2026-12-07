@@ -38,6 +38,8 @@ class SynchronizationMixin:
         if not self.client:
             messagebox.showwarning("Conexão", "Conecte-se primeiro com um certificado válido.")
             return
+        if self._modal_top or self.buscar_btn.instate(["disabled"]):
+            return
 
         ini_str = self.data_ini_var.get().strip()
         fim_str = self.data_fim_var.get().strip()

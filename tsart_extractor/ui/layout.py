@@ -24,6 +24,7 @@ class LayoutMixin:
         self.cert_combo = ttk.Combobox(top, textvariable=self.cert_var, width=52, state="readonly")
         self.cert_combo.grid(row=1, column=1, padx=(8, 8), sticky=EW)
         self.cert_combo.bind("<<ComboboxSelected>>", self._on_cert_selected)
+        self._bind_certificate_search()
         ttk.Button(top, text="Procurar…", command=self._browse_cert, style="Secondary.TButton").grid(
             row=1, column=2, padx=(0, 6))
         ttk.Button(top, text="Atualizar", command=self._reload_certs, style="Quiet.TButton").grid(
@@ -220,11 +221,15 @@ class LayoutMixin:
             actions, text="Cabeçalho do PDF…", command=self._editar_cabecalho_pdf,
             style="Quiet.TButton",
         ).pack(side=LEFT)
+        footer = ttk.Frame(self.root, style="Canvas.TFrame")
+        footer.pack(side=BOTTOM, fill=X)
+        self.update_btn = ttk.Button(footer, style="Quiet.TButton", command=self._check_for_updates)
+        self.update_btn.pack(side=RIGHT, padx=(0, 16))
         self.status_bar = ttk.Label(
-            self.root, text="Selecione um certificado para começar.",
+            footer, text="Selecione um certificado para começar.",
             style="Status.TLabel", anchor=W, padding=(20, 9),
         )
-        self.status_bar.pack(side=BOTTOM, fill=X)
+        self.status_bar.pack(side=LEFT, fill=X, expand=True)
 
         self.root.bind("<Control-Return>", lambda _e: self._buscar_nfse())
         self.root.bind("<Control-l>", lambda _e: self._limpar_tela())

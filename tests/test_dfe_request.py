@@ -32,6 +32,7 @@ class DfeRequestTest(unittest.TestCase):
         xml = b'<NFSe><numero>1</numero></NFSe>'
         document = base64.b64encode(gzip.compress(xml)).decode("ascii")
         client = object.__new__(NFSeClient)
+        client._last_request_at = None
         client.client_cnpj = "54210849000119"
         client.session = Mock()
         client.session.get.side_effect = [

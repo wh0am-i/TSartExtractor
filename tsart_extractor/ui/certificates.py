@@ -1,5 +1,6 @@
 import re
 import threading
+import unicodedata
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
@@ -10,6 +11,74 @@ from tsart_extractor.services.nfse_api import NFSeClient
 
 
 class CertificateMixin:
+    def _bind_certificate_search(self):
+        combo = self.cert_combo
+        self._certificate_prefix = ""
+        popdown = combo.tk.call("ttk::combobox::PopdownWindow", str(combo))
+        self._certificate_listbox = f"{popdown}.f.l"
+        search = combo.register(self._search_certificate_prefix)
+        reset = combo.register(self._reset_certificate_search)
+        cancel = combo.register(self._cancel_certificate_search)
+        combo.configure(postcommand=self._reset_certificate_search)
+        combo.tk.call("bind", self._certificate_listbox, "<Unmap>", reset)
+        combo.tk.call("bind", self._certificate_listbox, "<KeyPress>",
+                      f'if {{[{search} %A] eq "break"}} break')
+        combo.tk.call("bind", self._certificate_listbox, "<Escape>", f"{cancel}; break")
+        combo.bind("<KeyPress>", self._open_certificate_search)
+
+    def _reset_certificate_search(self):
+        self._certificate_prefix = ""
+
+    def _cancel_certificate_search(self):
+        self._reset_certificate_search()
+        combo = self.cert_combo
+        combo.tk.call("ttk::combobox::Unpost", str(combo))
+        combo.focus_set()
+
+    def _open_certificate_search(self, event):
+        combo = self.cert_combo
+        if not event.char.isalnum() or not combo.instate(["!disabled", "!pressed"]):
+            return
+        combo.tk.call("ttk::combobox::Post", str(combo))
+        return self._search_certificate_prefix(event.char)
+
+    def _search_certificate_prefix(self, char):
+        if not char.isprintable() or (not self._certificate_prefix and not char.isalnum()):
+            return
+
+        def normalize(value):
+            return "".join(
+                char for char in unicodedata.normalize("NFD", value.casefold())
+                if not unicodedata.combining(char)
+            )
+
+        typed = normalize(char)
+        previous = self._certificate_prefix
+        self._certificate_prefix += typed
+        tk = self.cert_combo.tk
+        listbox = self._certificate_listbox
+        # Consulta a lista aberta, que pode ter sido preenchida antes de um recarregamento.
+        names = []
+        for label in tk.splitlist(tk.call(listbox, "get", 0, "end")):
+            name = label.split(" ", 1)[1] if label.startswith(("📄 ", "🔐 ", "🔒 ")) else label
+            names.append(normalize(name).lstrip())
+
+        index = next((i for i, name in enumerate(names) if name.startswith(self._certificate_prefix)), None)
+        if index is None and typed and typed == previous:
+            self._certificate_prefix = typed
+            matches = [i for i, name in enumerate(names) if name.startswith(typed)]
+            if matches:
+                active = int(tk.call(listbox, "index", "active"))
+                index = next((i for i in matches if i > active), matches[0])
+
+        if index is not None:
+            tk.call(listbox, "selection", "clear", 0, "end")
+            tk.call(listbox, "selection", "set", index)
+            tk.call(listbox, "selection", "anchor", index)
+            tk.call(listbox, "activate", index)
+            tk.call(listbox, "see", index)
+        return "break"
+
     def _invalidate_certificate_connection(self):
         """Nunca reutiliza um cliente autenticado depois da troca de certificado."""
         self.client = None
@@ -114,6 +183,8 @@ class CertificateMixin:
         return sel, self.senha_var.get(), "", "", False, "CurrentUser", "My"
 
     def _conectar(self):
+        if self.conectar_btn.instate(["disabled"]) or self._modal_top:
+            return
         selected_entry = next(
             (entry for entry in self._cert_entries if entry.display_name == self.cert_var.get()),
             None,

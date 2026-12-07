@@ -1,14 +1,19 @@
 """Composição da janela principal a partir dos módulos de interface."""
 
 import queue
+import sys
 import threading
+import webbrowser
 from tkinter import Label, Tk
 from tkinter import ttk
 
+from tsart_extractor.core import app_logging as logger
+from tsart_extractor.core.settings import PROJECT_DIR
 from tsart_extractor.persistence import repository as storage
 from tsart_extractor.services.cabecalho_pdf import carregar_cabecalho
 from tsart_extractor.services.certificates import CertEntry
 from tsart_extractor.services.nfse_api import NFSeClient
+from tsart_extractor.services.updates import GITHUB_URL, matches_github
 from tsart_extractor.ui.cabecalho_pdf import CabecalhoPDFMixin
 from tsart_extractor.ui.certificates import CertificateMixin
 from tsart_extractor.ui.events import EventMixin
@@ -78,3 +83,33 @@ class App(
         self._build_layout()
         self._poll_queue()
         self._reload_certs()
+        self._check_for_updates()
+
+    def _check_for_updates(self):
+        if getattr(sys, "frozen", False):
+            self.update_btn.config(text="Ver projeto no GitHub", command=self._open_github)
+            return
+        self.update_btn.config(text="Consultando GitHub…", state="disabled")
+
+        def worker():
+            try:
+                matches = matches_github(PROJECT_DIR)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                logger.log_error("Verificação de versão no GitHub", exc)
+                matches = None
+            self.gui_queue.put(("github_version", matches))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_update_status(self, matches):
+        if matches is None:
+            text = "GitHub indisponível · Tentar de novo"
+        elif matches:
+            text = "Código atualizado"
+        else:
+            text = "Versão diferente · Ver GitHub"
+        command = self._open_github if matches is False else self._check_for_updates
+        self.update_btn.config(text=text, state="normal", command=command)
+
+    def _open_github(self):
+        webbrowser.open(GITHUB_URL)

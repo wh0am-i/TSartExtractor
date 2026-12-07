@@ -90,6 +90,28 @@ class NFSeAPIError(Exception):
     pass
 
 
+class _PfxSession(requests.Session):
+    """Reutiliza conexões durante os lotes e descarta pools após inatividade."""
+
+    def __init__(self):
+        super().__init__()
+        self._last_request = None
+
+    def get(self, url, **kwargs):
+        if (
+            self._last_request is not None
+            and time.monotonic() - self._last_request >= config.HTTP_TIMEOUT
+        ):
+            self.close()
+        try:
+            return super().get(url, **kwargs)
+        except requests.exceptions.ConnectionError:
+            self.close()
+            raise
+        finally:
+            self._last_request = time.monotonic()
+
+
 class _WindowsStoreResponse:
     def __init__(self, url: str, payload: dict):
         self.url = url
@@ -240,6 +262,7 @@ try {{
             ) from e
 
         if not payload.get("ok"):
+            error = payload.get("error") or proc.stderr.strip() or "Falha no transporte Windows Store."
             if payload.get("error_type") in (
                 "System.Threading.Tasks.TaskCanceledException",
                 "System.OperationCanceledException",
@@ -248,9 +271,11 @@ try {{
                 raise requests.exceptions.Timeout(
                     f"A consulta ao ADN excedeu {timeout} segundos."
                 )
-            raise requests.exceptions.RequestException(
-                payload.get("error") or proc.stderr.strip() or "Falha no transporte Windows Store."
-            )
+            if payload.get("error_type") == "System.Net.Sockets.SocketException":
+                raise requests.exceptions.ConnectionError(error)
+            if payload.get("error_type") == "System.Security.Authentication.AuthenticationException":
+                raise requests.exceptions.SSLError(error)
+            raise requests.exceptions.RequestException(error)
 
         return _WindowsStoreResponse(url, payload)
 
@@ -269,10 +294,11 @@ class NFSeClient:
         self._pfx_path = pfx_path or ""
         self._pfx_password = pfx_password or ""
         self._thumbprint = thumbprint or ""
+        self._last_request_at = None
         self.client_cnpj = re.sub(r"\D", "", client_cnpj or "")
 
         if self._pfx_path:
-            self.session = requests.Session()
+            self.session = _PfxSession()
             adapter = Pkcs12Adapter(
                 pkcs12_filename=self._pfx_path, pkcs12_password=self._pfx_password
             )
@@ -301,38 +327,43 @@ class NFSeClient:
             params["cnpjConsulta"] = self.client_cnpj
         return params
 
-    def _get_with_retry(self, url: str, **kwargs) -> requests.Response:
-        """
-        GET com retry automático em caso de 429 (Too Many Requests) ou 503
-        (Service Unavailable). Usa backoff exponencial entre tentativas.
-        """
-        last_resp = None
-        for attempt in range(config.MAX_RETRIES):
+    def _get_with_retry(self, url: str, *, interactive=False, **kwargs) -> requests.Response:
+        """Repete falhas transitórias com backoff e um limite de tentativas."""
+        max_attempts = max(1, config.MAX_RETRIES)
+        for attempt in range(max_attempts):
+            last_attempt = attempt == max_attempts - 1
+            if self._last_request_at is not None:
+                remaining = config.REQUEST_DELAY_SECONDS - (time.monotonic() - self._last_request_at)
+                if remaining > 0:
+                    time.sleep(remaining)
             try:
                 resp = self.session.get(url, **kwargs)
+            except requests.exceptions.SSLError:
+                raise
+            except requests.exceptions.Timeout:
+                if interactive or last_attempt:
+                    raise
+            except requests.exceptions.ConnectionError:
+                if last_attempt:
+                    raise
             except requests.exceptions.RequestException as e:
-                if attempt < config.MAX_RETRIES - 1:
-                    time.sleep(config.RETRY_BACKOFF * (2 ** attempt))
-                    continue
                 logger.log_error("Request HTTP API", e)
                 raise
-            if resp.status_code in (429, 503):
-                wait = config.RETRY_BACKOFF * (2 ** attempt)
-                last_resp = resp
-                if attempt < config.MAX_RETRIES - 1:
-                    time.sleep(wait)
-                    continue
-            return resp
-        return last_resp or self.session.get(url, **kwargs)
+            else:
+                if interactive or last_attempt or resp.status_code not in (429, 503):
+                    return resp
+            finally:
+                self._last_request_at = time.monotonic()
+            time.sleep(config.RETRY_BACKOFF * (2 ** attempt))
 
     # ------------------------------------------------------------------
     # Teste de conexão / validação do certificado
     # ------------------------------------------------------------------
     def test_connection(self) -> Tuple[bool, str]:
         try:
-            # Uma tentativa no teste interativo; a sincronização mantém retries.
-            resp = self.session.get(
+            resp = self._get_with_retry(
                 config.DFE_ENDPOINT.format(nsu=0),
+                interactive=True,
                 params=self._dfe_params(),
                 timeout=config.HTTP_TIMEOUT,
             )
@@ -354,7 +385,7 @@ class NFSeClient:
             return False, msg
         except requests.exceptions.RequestException as e:
             logger.log_error("Erro de Rede na Conexão", e)
-            return False, f"Erro de rede: {e}"
+            return False, f"Erro de rede: {e}\n\nClique em Conectar para tentar novamente."
 
     # ------------------------------------------------------------------
     # Sincronização em lote via DFe/{NSU}
@@ -371,20 +402,12 @@ class NFSeClient:
         Encerra quando a API não retorna mais nenhum documento novo (HTTP 204 ou 404)
         ou quando cancelar_event é disparado.
 
-        Um delay de config.REQUEST_DELAY_SECONDS é inserido entre lotes
-        consecutivos para evitar erros 429 do servidor.
         """
         nsu = last_nsu
-        first_call = True
         while True:
             # Verifica cancelável
             if cancelar_event and cancelar_event.is_set():
                 break
-
-            # Delay entre requisições (pula na primeira chamada)
-            if not first_call:
-                time.sleep(config.REQUEST_DELAY_SECONDS)
-            first_call = False
 
             resp = self._get_with_retry(
                 config.DFE_ENDPOINT.format(nsu=nsu),
